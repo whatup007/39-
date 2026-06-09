@@ -1,0 +1,36 @@
+# ============================================================
+# IEEE 10机39节点系统 短路计算 配置文件
+# ============================================================
+
+# 实验名称
+experiment_name: "22节点"
+
+# ---- 系统参数 ----
+system:
+  name: "IEEE 10-Machine 39-Bus System"
+  n_bus: 39
+
+# ---- 故障设置 ----
+fault:
+  # 故障节点编号 (1-based)，支持列表指定多个节点
+  bus: [22]
+  # 故障类型列表，可选:
+  #   single_phase      — 单相接地短路
+  #   two_phase         — 两相短路
+  #   three_phase       — 三相短路
+  #   two_phase_ground  — 两相短路接地
+  #   all               — 计算全部四种类型
+  types: ["all"]
+  # 故障前电压 (标幺值)
+  pre_fault_voltage: 1.0
+
+# ---- 输出控制 ----
+output:
+  # 是否输出故障点三序电流 (按式5-6至5-9计算)
+  fault_current: true
+  # 是否输出各节点三序电压 (按式5-11计算)
+  node_voltage: true
+  # 是否输出各支路三序电流和三相电流
+  branch_current: true
+  # 是否输出参考结果对比
+  reference_comparison: true
