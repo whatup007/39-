@@ -38,7 +38,7 @@ IEEE 10机39节点系统 短路计算程序
        故障电流: I_f(1) = U0 / (Z_ff(1) + Z_ff(2)//Z_ff(0))                        ... (5-8)
                  I_f(2) = -Z_ff(0)/(Z_ff(2)+Z_ff(0)) * I_f(1)
                  I_f(0) = -Z_ff(2)/(Z_ff(2)+Z_ff(0)) * I_f(1)
-
+1222
     4) 三相短路 (Three Phase Fault):
        边界条件: U_f(1) = U_f(2) = 0, I_f(0) = 0
        故障电流: I_f(1) = U0 / Z_ff(1), I_f(2) = 0, I_f(0) = 0                    ... (5-9)
@@ -68,11 +68,19 @@ IEEE 10机39节点系统 短路计算程序
 """
 import numpy as np
 import yaml
+import csv
 import argparse
 import logging
 import sys
 from datetime import datetime
 from pathlib import Path
+
+# 可视化相关
+import matplotlib
+matplotlib.use('Agg')  # 非交互式后端，无需GUI
+import matplotlib.pyplot as plt
+matplotlib.rcParams['font.sans-serif'] = ['SimHei', 'Microsoft YaHei', 'DejaVu Sans']
+matplotlib.rcParams['axes.unicode_minus'] = False
 
 
 # ============================================================
@@ -737,51 +745,256 @@ def setup_logger(log_dir, experiment_name):
     return logger
 
 
+def _c(z):
+    """复数转字符串，用于CSV存储"""
+    return format_complex(z)
+
+
+# 支路类型映射，便于在输出中显示中文名称
+BRANCH_TYPE_NAMES = {
+    1: '输电线路',
+    2: 'YNyn变压器',
+    3: 'YNd变压器',
+}
+
+
 def save_results(output_dir, experiment_name, fault_bus, fault_type_cn,
                  fault_currents, node_voltages, branch_currents, config, logger):
-    """将计算结果保存到输出目录"""
+    """将计算结果保存为一个综合CSV文件，包含故障点电流电压、各节点电压、各支路电流"""
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
 
     If_pos, If_neg, If_zero = fault_currents
     U_pos, U_neg, U_zero = node_voltages
     f = fault_bus - 1
+    Uf_a = U_pos[f] + U_neg[f] + U_zero[f]
 
-    # ---- 保存故障点汇总结果 (result.txt) ----
-    result_file = out / f"result_{fault_bus}_{fault_type_cn}.txt"
-    with open(result_file, 'w', encoding='utf-8') as fp:
-        fp.write(f"故障类型: {fault_type_cn}   故障节点: {fault_bus}\n")
-        fp.write(f"{'='*60}\n\n")
-        fp.write("故障点电流:\n")
-        fp.write(f"  正序: {format_complex(If_pos)}\n")
-        fp.write(f"  负序: {format_complex(If_neg)}\n")
-        fp.write(f"  零序: {format_complex(If_zero)}\n\n")
-        Uf_a = U_pos[f] + U_neg[f] + U_zero[f]
-        fp.write("故障点电压:\n")
-        fp.write(f"  正序: {format_complex(U_pos[f])}\n")
-        fp.write(f"  负序: {format_complex(U_neg[f])}\n")
-        fp.write(f"  零序: {format_complex(U_zero[f])}\n")
-        fp.write(f"  a相:  {format_complex(Uf_a)}\n\n")
+    csv_file = out / f"result_{fault_bus}_{fault_type_cn}.csv"
+    with open(csv_file, 'w', encoding='utf-8-sig', newline='') as fp:
+        writer = csv.writer(fp)
 
-        # 各节点电压
-        fp.write("各节点电压:\n")
-        fp.write(f"  {'节点':>4s}  {'正序':>12s}  {'负序':>12s}  {'零序':>12s}  {'a相':>14s}\n")
+        # ---- 第一部分: 故障点电流 ----
+        writer.writerow(['故障点电流'])
+        writer.writerow(['故障类型', '故障节点', '正序电流(式5-6~5-9)', '负序电流', '零序电流'])
+        writer.writerow([fault_type_cn, fault_bus, _c(If_pos), _c(If_neg), _c(If_zero)])
+        writer.writerow([])
+
+        # ---- 第二部分: 故障点电压 ----
+        writer.writerow(['故障点电压'])
+        writer.writerow(['故障类型', '故障节点', '正序电压', '负序电压', '零序电压', 'a相电压'])
+        writer.writerow([fault_type_cn, fault_bus, _c(U_pos[f]), _c(U_neg[f]), _c(U_zero[f]), _c(Uf_a)])
+        writer.writerow([])
+
+        # ---- 第三部分: 各节点三序电压 (式5-11) ----
+        writer.writerow(['各节点三序电压 (式5-11)'])
+        writer.writerow(['节点', '正序电压', '负序电压', '零序电压', 'a相电压'])
         for i in range(N_BUS):
             U_a = U_pos[i] + U_neg[i] + U_zero[i]
-            fp.write(f"  {i+1:4d}  {format_complex(U_pos[i]):>12s}  {format_complex(U_neg[i]):>12s}  "
-                     f"{format_complex(U_zero[i]):>12s}  {format_complex(U_a):>14s}\n")
+            writer.writerow([i+1, _c(U_pos[i]), _c(U_neg[i]), _c(U_zero[i]), _c(U_a)])
+        writer.writerow([])
 
-        # 支路电流
-        fp.write(f"\n支路电流:\n")
-        fp.write(f"  {'支路':>4s}  {'类型':>2s}  {'起':>3s}  {'止':>3s}  {'正序':>12s}  {'负序':>12s}  "
-                 f"{'零序':>12s}  {'a相':>14s}  {'b相':>14s}  {'c相':>14s}\n")
+        # ---- 第四部分: 各支路三序电流和三相电流 ----
+        writer.writerow(['各支路三序电流和三相电流'])
+        writer.writerow(['支路号', '支路类型', '起始节点', '终止节点',
+                         '正序电流', '负序电流', '零序电流',
+                         'a相电流', 'b相电流', 'c相电流'])
         for bc in branch_currents:
-            fp.write(f"  {bc['branch']:4d}  {bc['type']:2d}  {bc['from']:3d}  {bc['to']:3d}  "
-                     f"{format_complex(bc['I_pos']):>12s}  {format_complex(bc['I_neg']):>12s}  "
-                     f"{format_complex(bc['I_zero']):>12s}  {format_complex(bc['I_a']):>14s}  "
-                     f"{format_complex(bc['I_b']):>14s}  {format_complex(bc['I_c']):>14s}\n")
+            type_name = BRANCH_TYPE_NAMES.get(bc['type'], f"未知({bc['type']})")
+            writer.writerow([
+                bc['branch'], type_name, bc['from'], bc['to'],
+                _c(bc['I_pos']), _c(bc['I_neg']), _c(bc['I_zero']),
+                _c(bc['I_a']), _c(bc['I_b']), _c(bc['I_c'])
+            ])
 
-    logger.info(f"  结果已保存: {result_file}")
+    logger.info(f"  结果已保存: {csv_file.name}")
+
+
+# ============================================================
+# 可视化图表
+# ============================================================
+
+def plot_voltage_bars(fault_bus, fault_type_cn, node_voltages, output_dir):
+    """
+    图1: 各节点三序电压柱状图
+    展示故障时所有节点的正序、负序、零序电压对比。
+    """
+    U_pos, U_neg, U_zero = node_voltages
+    buses = list(range(1, N_BUS + 1))
+    x = np.arange(len(buses))
+    width = 0.25
+
+    fig, ax = plt.subplots(figsize=(16, 6))
+    ax.bar(x - width, [U_pos[i].real for i in range(N_BUS)], width, label='正序电压', color='#2196F3')
+    ax.bar(x,         [U_neg[i].real for i in range(N_BUS)], width, label='负序电压', color='#FF9800')
+    ax.bar(x + width, [U_zero[i].real for i in range(N_BUS)], width, label='零序电压', color='#4CAF50')
+
+    ax.set_xlabel('节点编号')
+    ax.set_ylabel('电压 (p.u.)')
+    ax.set_title(f'节点{fault_bus} {fault_type_cn} — 各节点三序电压')
+    ax.set_xticks(x)
+    ax.set_xticklabels(buses, fontsize=7)
+    ax.legend()
+    ax.grid(axis='y', alpha=0.3)
+    fig.tight_layout()
+
+    save_dir = Path(output_dir) / fault_type_cn
+    save_dir.mkdir(parents=True, exist_ok=True)
+    path = save_dir / f"plot_{fault_bus}_voltage_bars.png"
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+    return path
+
+
+def plot_voltage_profile(fault_bus, fault_type_cn, node_voltages, output_dir):
+    """
+    图2: 各节点a相电压分布折线图
+    展示故障时39个节点的a相电压变化趋势。
+    """
+    U_pos, U_neg, U_zero = node_voltages
+    buses = list(range(1, N_BUS + 1))
+    U_a = [abs(U_pos[i] + U_neg[i] + U_zero[i]) for i in range(N_BUS)]
+
+    fig, ax = plt.subplots(figsize=(14, 5))
+    ax.plot(buses, U_a, 'o-', color='#E91E63', linewidth=2, markersize=4, label='a相电压幅值')
+    ax.axhline(y=1.0, color='gray', linestyle='--', alpha=0.5, label='额定电压')
+    ax.axvline(x=fault_bus, color='red', linestyle='--', alpha=0.5, label=f'故障节点({fault_bus})')
+
+    ax.set_xlabel('节点编号')
+    ax.set_ylabel('电压幅值 (p.u.)')
+    ax.set_title(f'节点{fault_bus} {fault_type_cn} — 各节点a相电压分布')
+    ax.set_xticks(buses)
+    ax.set_xticklabels(buses, fontsize=7)
+    ax.legend()
+    ax.grid(alpha=0.3)
+    fig.tight_layout()
+
+    save_dir = Path(output_dir) / fault_type_cn
+    save_dir.mkdir(parents=True, exist_ok=True)
+    path = save_dir / f"plot_{fault_bus}_voltage_profile.png"
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+    return path
+
+
+def plot_fault_currents(fault_bus, summary_data, output_dir):
+    """
+    图3: 不同故障类型下故障点电流对比柱状图
+    """
+    labels = []
+    I1_vals, I2_vals, I0_vals = [], [], []
+    for ft_cn, (I1, I2, I0, V1, V2, V0) in summary_data.items():
+        labels.append(ft_cn)
+        I1_vals.append(abs(I1))
+        I2_vals.append(abs(I2))
+        I0_vals.append(abs(I0))
+
+    x = np.arange(len(labels))
+    width = 0.25
+
+    fig, ax = plt.subplots(figsize=(10, 6))
+    ax.bar(x - width, I1_vals, width, label='正序电流 |I1|', color='#2196F3')
+    ax.bar(x,         I2_vals, width, label='负序电流 |I2|', color='#FF9800')
+    ax.bar(x + width, I0_vals, width, label='零序电流 |I0|', color='#4CAF50')
+
+    # 在柱上标注数值
+    for i in range(len(labels)):
+        for j, vals in enumerate([I1_vals, I2_vals, I0_vals]):
+            if vals[i] > 0.01:
+                ax.text(x[i] + (j - 1) * width, vals[i] + 0.1,
+                        f'{vals[i]:.2f}', ha='center', fontsize=8)
+
+    ax.set_xlabel('故障类型')
+    ax.set_ylabel('电流幅值 (p.u.)')
+    ax.set_title(f'节点{fault_bus} — 各故障类型故障点电流对比')
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels)
+    ax.legend()
+    ax.grid(axis='y', alpha=0.3)
+    fig.tight_layout()
+
+    path = Path(output_dir) / f"plot_{fault_bus}_fault_currents.png"
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+    return path
+
+
+def plot_branch_current_ranking(fault_bus, fault_type_cn, branch_currents, output_dir):
+    """
+    图4: 支路电流大小排名图 (按a相电流幅值排序)
+    """
+    sorted_bc = sorted(branch_currents, key=lambda bc: abs(bc['I_a']), reverse=True)
+    top_n = min(20, len(sorted_bc))
+    top = sorted_bc[:top_n]
+
+    labels = [f"{bc['from']}-{bc['to']}" for bc in top]
+    Ia_vals = [abs(bc['I_a']) for bc in top]
+    Ib_vals = [abs(bc['I_b']) for bc in top]
+    Ic_vals = [abs(bc['I_c']) for bc in top]
+
+    fig, ax = plt.subplots(figsize=(12, 6))
+    x = np.arange(len(labels))
+    width = 0.25
+
+    ax.barh(x + width, Ia_vals, width, label='|Ia|', color='#E91E63')
+    ax.barh(x,         Ib_vals, width, label='|Ib|', color='#2196F3')
+    ax.barh(x - width, Ic_vals, width, label='|Ic|', color='#4CAF50')
+
+    ax.set_yticks(x)
+    ax.set_yticklabels(labels, fontsize=8)
+    ax.set_xlabel('电流幅值 (p.u.)')
+    ax.set_title(f'节点{fault_bus} {fault_type_cn} — 支路三相电流排名 (Top {top_n})')
+    ax.legend(loc='lower right')
+    ax.grid(axis='x', alpha=0.3)
+    ax.invert_yaxis()
+    fig.tight_layout()
+
+    save_dir = Path(output_dir) / fault_type_cn
+    save_dir.mkdir(parents=True, exist_ok=True)
+    path = save_dir / f"plot_{fault_bus}_branch_currents.png"
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+    return path
+
+
+def plot_voltage_drop(fault_bus, fault_type_cn, node_voltages, output_dir):
+    """
+    图5: a相电压跌落程度图
+    显示各节点电压相对于额定电压(1.0)的下降百分比。
+    """
+    U_pos, U_neg, U_zero = node_voltages
+    buses = list(range(1, N_BUS + 1))
+    U_a = [abs(U_pos[i] + U_neg[i] + U_zero[i]) for i in range(N_BUS)]
+    drop_pct = [(1.0 - u) * 100 for u in U_a]
+
+    fig, ax = plt.subplots(figsize=(14, 5))
+
+    colors = ['#f44336' if d > 80 else '#FF9800' if d > 50 else '#FFC107' if d > 20 else '#4CAF50'
+              for d in drop_pct]
+    bars = ax.bar(buses, drop_pct, color=colors, edgecolor='white', linewidth=0.5)
+
+    ax.axvline(x=fault_bus, color='red', linestyle='--', alpha=0.7, label=f'故障节点({fault_bus})')
+
+    # 标注故障节点
+    ax.annotate(f'故障点\n{drop_pct[fault_bus-1]:.1f}%', xy=(fault_bus, drop_pct[fault_bus-1]),
+                xytext=(fault_bus + 2, drop_pct[fault_bus-1] + 5),
+                arrowprops=dict(arrowstyle='->', color='red'), fontsize=9, color='red')
+
+    ax.set_xlabel('节点编号')
+    ax.set_ylabel('电压下降百分比 (%)')
+    ax.set_title(f'节点{fault_bus} {fault_type_cn} — a相电压跌落程度')
+    ax.set_xticks(buses)
+    ax.set_xticklabels(buses, fontsize=7)
+    ax.legend()
+    ax.grid(axis='y', alpha=0.3)
+    ax.set_ylim(0, 110)
+    fig.tight_layout()
+
+    save_dir = Path(output_dir) / fault_type_cn
+    save_dir.mkdir(parents=True, exist_ok=True)
+    path = save_dir / f"plot_{fault_bus}_voltage_drop.png"
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+    return path
 
 
 def save_params_record(param_file, config, exp_name, fault_buses, fault_type_list):
@@ -919,6 +1132,9 @@ def main():
     logger.info(f"\n故障节点: {fault_buses}")
     logger.info(f"故障类型: {[ft[1] for ft in fault_type_list]}")
 
+    # 用于收集所有计算结果，生成汇总表
+    summary_results = {}
+
     # ---- 步骤1: 形成三个序网的节点导纳矩阵 ----
     Y_pos = form_admittance_matrix(branch_data, gen_data, N_BUS, 'positive')
     Y_neg = form_admittance_matrix(branch_data, gen_data, N_BUS, 'negative')
@@ -949,7 +1165,67 @@ def main():
             save_results(output_dir, exp_name, fault_bus, ft_cn,
                          fault_currents, node_voltages, branch_currents, config, logger)
 
-    # ---- 步骤3: 文档参考结果 ----
+            # 收集汇总表数据
+            If_pos, If_neg, If_zero = fault_currents
+            f_idx = fault_bus - 1
+            V1 = node_voltages[0][f_idx]
+            V2 = node_voltages[1][f_idx]
+            V0 = node_voltages[2][f_idx]
+            if fault_bus not in summary_results:
+                summary_results[fault_bus] = {}
+            summary_results[fault_bus][ft_cn] = (If_pos, If_neg, If_zero, V1, V2, V0)
+
+            # 生成可视化图表
+            p1 = plot_voltage_bars(fault_bus, ft_cn, node_voltages, output_dir)
+            p2 = plot_voltage_profile(fault_bus, ft_cn, node_voltages, output_dir)
+            p3 = plot_voltage_drop(fault_bus, ft_cn, node_voltages, output_dir)
+            p4 = plot_branch_current_ranking(fault_bus, ft_cn, branch_currents, output_dir)
+            logger.info(f"  可视化图表已保存: {p1.name}, {p2.name}, {p3.name}, {p4.name}")
+
+    # ---- 步骤3: 汇总表 ----
+    for bus in fault_buses:
+        if bus not in summary_results:
+            continue
+        logger.info(f"\n{'='*70}")
+        logger.info(f"  {bus}号节点短路电流和电压汇总表")
+        logger.info(f"{'='*70}")
+        logger.info(f"  {'故障类型':<10s}  {'正序电流':>10s}  {'负序电流':>10s}  {'零序电流':>10s}  "
+                     f"{'正序电压':>10s}  {'负序电压':>10s}  {'零序电压':>10s}")
+        logger.info(f"  {'-'*10}  {'-'*10}  {'-'*10}  {'-'*10}  {'-'*10}  {'-'*10}  {'-'*10}")
+        for ft_cn in [ft[1] for ft in fault_type_list]:
+            if ft_cn in summary_results[bus]:
+                I1, I2, I0, V1, V2, V0 = summary_results[bus][ft_cn]
+                logger.info(f"  {ft_cn:<10s}  {format_complex(I1):>10s}  {format_complex(I2):>10s}  "
+                             f"{format_complex(I0):>10s}  {format_complex(V1):>10s}  "
+                             f"{format_complex(V2):>10s}  {format_complex(V0):>10s}")
+
+    # 保存汇总表到文件
+    summary_file = Path(output_dir) / "summary.txt"
+    with open(summary_file, 'w', encoding='utf-8') as sf:
+        for bus in fault_buses:
+            if bus not in summary_results:
+                continue
+            sf.write(f"{bus}号节点短路电流和电压汇总表\n")
+            sf.write(f"{'='*70}\n")
+            sf.write(f"  {'故障类型':<10s}  {'正序电流':>10s}  {'负序电流':>10s}  {'零序电流':>10s}  "
+                     f"{'正序电压':>10s}  {'负序电压':>10s}  {'零序电压':>10s}\n")
+            sf.write(f"  {'-'*10}  {'-'*10}  {'-'*10}  {'-'*10}  {'-'*10}  {'-'*10}  {'-'*10}\n")
+            for ft_cn in [ft[1] for ft in fault_type_list]:
+                if ft_cn in summary_results[bus]:
+                    I1, I2, I0, V1, V2, V0 = summary_results[bus][ft_cn]
+                    sf.write(f"  {ft_cn:<10s}  {format_complex(I1):>10s}  {format_complex(I2):>10s}  "
+                             f"{format_complex(I0):>10s}  {format_complex(V1):>10s}  "
+                             f"{format_complex(V2):>10s}  {format_complex(V0):>10s}\n")
+            sf.write("\n")
+    logger.info(f"\n  汇总表已保存: {summary_file}")
+
+    # ---- 步骤3.5: 故障电流对比图 ----
+    for bus in fault_buses:
+        if bus in summary_results:
+            p = plot_fault_currents(bus, summary_results[bus], output_dir)
+            logger.info(f"  故障电流对比图已保存: {p}")
+
+    # ---- 步骤4: 文档参考结果 ----
     if show_reference:
         logger.info(f"\n{'='*70}")
         logger.info("  文档参考结果 (节点11)")
