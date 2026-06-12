@@ -3,7 +3,7 @@
 IEEE 10机39节点系统 短路计算程序
 ===============================================================================
 
-基于对称分量法（Symmetrical Components），计算电力系统四种短路故障类型下的
+基于对称分量法(Symmetrical Components)，计算电力系统四种短路故障类型下的
 故障电流、节点电压和支路电流。
 
 理论基础:
@@ -12,7 +12,7 @@ IEEE 10机39节点系统 短路计算程序
     - 负序 (negative sequence): 与正常运行方向相反的对称三相系统
     - 零序 (zero sequence): 三相同相位的分量
 
-    对于故障点f，利用戴维南定理可得三个序网的电压方程:
+    对于故障点f,利用戴维南定理可得三个序网的电压方程:
         U_f(1) = U_f(0) - Z_ff(1) * I_f(1)    ... (5-1)
         U_f(2) = 0      - Z_ff(2) * I_f(2)    ... (5-1)
         U_f(0) = 0      - Z_ff(0) * I_f(0)    ... (5-1)
@@ -38,7 +38,7 @@ IEEE 10机39节点系统 短路计算程序
        故障电流: I_f(1) = U0 / (Z_ff(1) + Z_ff(2)//Z_ff(0))                        ... (5-8)
                  I_f(2) = -Z_ff(0)/(Z_ff(2)+Z_ff(0)) * I_f(1)
                  I_f(0) = -Z_ff(2)/(Z_ff(2)+Z_ff(0)) * I_f(1)
-1222
+
     4) 三相短路 (Three Phase Fault):
        边界条件: U_f(1) = U_f(2) = 0, I_f(0) = 0
        故障电流: I_f(1) = U0 / Z_ff(1), I_f(2) = 0, I_f(0) = 0                    ... (5-9)
@@ -66,21 +66,25 @@ IEEE 10机39节点系统 短路计算程序
 参考文献: 韦化等编写的《电力系统程序设计指导书》
 ===============================================================================
 """
-import numpy as np
-import yaml
-import csv
-import argparse
-import logging
-import sys
-from datetime import datetime
-from pathlib import Path
+# ============================================================
+# 依赖库导入
+# ============================================================
+import numpy as np       # 数值计算: 矩阵运算、复数运算、线性方程组求解
+import yaml              # YAML配置: 读取config/config.yaml配置文件
+import csv               # CSV输出: 将计算结果保存为CSV文件（可用Excel打开）
+import argparse          # 命令行参数: 解析 --config, --bus, --types 等参数
+import logging           # 日志系统: 同时输出到控制台和日志文件
+import sys               # 系统模块: 用于日志输出到stdout
+from datetime import datetime  # 时间戳: 记录运行时间，用于日志和参数记录
+from pathlib import Path       # 路径处理: 跨平台的文件路径操作
 
 # 可视化相关
 import matplotlib
-matplotlib.use('Agg')  # 非交互式后端，无需GUI
-import matplotlib.pyplot as plt
+matplotlib.use('Agg')  # 使用非交互式后端，无需GUI即可生成PNG图片
+import matplotlib.pyplot as plt  # 绘图: 生成电压柱状图、电流对比图等5种图表
+# 中文字体设置: 优先使用SimHei和Microsoft YaHei，确保中文标签正常显示
 matplotlib.rcParams['font.sans-serif'] = ['SimHei', 'Microsoft YaHei', 'DejaVu Sans']
-matplotlib.rcParams['axes.unicode_minus'] = False
+matplotlib.rcParams['axes.unicode_minus'] = False  # 解决负号显示为方块的问题
 
 
 # ============================================================
@@ -691,7 +695,11 @@ def print_results(fault_bus, fault_type_cn, fault_currents, node_voltages, branc
 # 主程序
 # ============================================================
 
-# 全局所有故障类型定义
+# ============================================================
+# 全局故障类型定义
+# ============================================================
+# 所有支持的故障类型，键值对: 英文标识 → 中文名称
+# 用于命令行参数解析和配置文件中的类型匹配
 ALL_FAULT_TYPES = [
     ('single_phase',       '单相接地短路'),
     ('two_phase',          '两相短路'),
@@ -701,42 +709,78 @@ ALL_FAULT_TYPES = [
 
 
 def get_next_exp_dir(base_dir='run'):
-    """自动获取下一个实验目录 run/exp1, run/exp2, ..."""
+    """
+    自动获取下一个实验输出目录。
+
+    扫描 base_dir 下已有的 exp1, exp2, ... 目录，返回第一个不存在的目录名。
+    例如: 若 run/exp1, run/exp2 已存在，则返回 "run/exp3"。
+
+    参数:
+        base_dir — 基础目录，默认为 'run'
+    返回:
+        下一个可用的实验目录路径字符串
+    """
     base = Path(base_dir)
-    base.mkdir(parents=True, exist_ok=True)
+    base.mkdir(parents=True, exist_ok=True)  # 确保基础目录存在
     n = 1
     while True:
         exp_dir = base / f"exp{n}"
-        if not exp_dir.exists():
+        if not exp_dir.exists():  # 找到第一个不存在的目录编号
             return str(exp_dir)
         n += 1
 
 
 def load_config(config_path):
-    """加载YAML配置文件"""
+    """
+    加载YAML配置文件。
+
+    读取 config/config.yaml 中的实验参数，包括:
+    - experiment_name: 实验名称
+    - fault.bus: 故障节点列表
+    - fault.types: 故障类型列表
+    - output: 输出控制选项
+
+    参数:
+        config_path — YAML配置文件路径
+    返回:
+        配置字典
+    """
     with open(config_path, 'r', encoding='utf-8') as f:
         return yaml.safe_load(f)
 
 
 def setup_logger(log_dir, experiment_name):
-    """配置日志系统，同时输出到控制台和文件"""
+    """
+    配置日志系统，同时输出到控制台和文件。
+
+    创建两个日志handler:
+    1. 文件handler: 输出DEBUG级别日志到 {log_dir}/{experiment_name}.log
+    2. 控制台handler: 输出INFO级别日志到屏幕
+
+    参数:
+        log_dir — 日志文件保存目录
+        experiment_name — 实验名称，用作日志文件名
+    返回:
+        配置好的logger对象
+    """
     log_dir = Path(log_dir)
     log_dir.mkdir(parents=True, exist_ok=True)
     log_file = log_dir / f"{experiment_name}.log"
 
+    # 创建名为 'short_circuit' 的logger
     logger = logging.getLogger('short_circuit')
     logger.setLevel(logging.DEBUG)
 
-    # 清除已有的handler
+    # 清除已有的handler，避免重复输出
     logger.handlers.clear()
 
-    # 文件handler
+    # 文件handler: 记录所有级别(DEBUG及以上)的日志，带时间戳
     fh = logging.FileHandler(log_file, mode='w', encoding='utf-8')
     fh.setLevel(logging.DEBUG)
     fh.setFormatter(logging.Formatter('%(asctime)s [%(levelname)s] %(message)s'))
     logger.addHandler(fh)
 
-    # 控制台handler
+    # 控制台handler: 只显示INFO及以上级别的日志，不带时间戳
     ch = logging.StreamHandler(sys.stdout)
     ch.setLevel(logging.INFO)
     ch.setFormatter(logging.Formatter('%(message)s'))
@@ -746,11 +790,29 @@ def setup_logger(log_dir, experiment_name):
 
 
 def _c(z):
-    """复数转字符串，用于CSV存储"""
+    """
+    复数转字符串，用于CSV存储。
+
+    将复数转换为工程表示法字符串，如:
+    - 0.5+0j → "0.5"
+    - 0+3.7j → "j3.7"
+    - 0-3.7j → "-j3.7"
+
+    参数:
+        z — 复数
+    返回:
+        格式化后的字符串
+    """
     return format_complex(z)
 
 
-# 支路类型映射，便于在输出中显示中文名称
+# ============================================================
+# 支路类型映射
+# ============================================================
+# 将支路类型编号映射为中文名称，便于在CSV和图表中显示
+# 类型1: 输电线路 — 正序/零序均为串联阻抗
+# 类型2: YNyn变压器 — 两侧中性点均接地，零序可穿越
+# 类型3: YNd变压器 — 零序仅YN侧接地，d侧隔离
 BRANCH_TYPE_NAMES = {
     1: '输电线路',
     2: 'YNyn变压器',
@@ -760,45 +822,90 @@ BRANCH_TYPE_NAMES = {
 
 def save_results(output_dir, experiment_name, fault_bus, fault_type_cn,
                  fault_currents, node_voltages, branch_currents, config, logger):
-    """将计算结果保存为一个综合CSV文件，包含故障点电流电压、各节点电压、各支路电流"""
+    """
+    将计算结果保存为一个综合CSV文件。
+
+    CSV文件包含四个部分:
+    1. 故障点电流 — 按式(5-6)至(5-9)计算的三序电流
+    2. 故障点电压 — 故障点的三序电压和a相合成电压
+    3. 各节点三序电压 — 按式(5-11)计算的39个节点的三序电压和a相电压
+    4. 各支路三序电流和三相电流 — 46条支路的三序电流和a/b/c三相电流
+
+    参数:
+        output_dir — 输出目录路径
+        experiment_name — 实验名称
+        fault_bus — 故障节点编号
+        fault_type_cn — 故障类型中文名称
+        fault_currents — 故障电流元组 (If_pos, If_neg, If_zero)
+        node_voltages — 节点电压元组 (U_pos, U_neg, U_zero)
+        branch_currents — 支路电流结果列表
+        config — 配置字典
+        logger — 日志对象
+    """
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
 
+    # 提取故障电流和节点电压
     If_pos, If_neg, If_zero = fault_currents
     U_pos, U_neg, U_zero = node_voltages
-    f = fault_bus - 1
+    f = fault_bus - 1  # 故障节点的0-based索引
+    # 计算故障点a相电压: U_a = U(1) + U(2) + U(0)
     Uf_a = U_pos[f] + U_neg[f] + U_zero[f]
 
+    # CSV文件名: result_{节点}_{故障类型}.csv
     csv_file = out / f"result_{fault_bus}_{fault_type_cn}.csv"
     with open(csv_file, 'w', encoding='utf-8-sig', newline='') as fp:
         writer = csv.writer(fp)
+        # 使用 utf-8-sig 编码确保Excel打开时中文不乱码
 
         # ---- 第一部分: 故障点电流 ----
+        # 按式(5-6)至(5-9)计算的故障点三序电流
         writer.writerow(['故障点电流'])
         writer.writerow(['故障类型', '故障节点', '正序电流(式5-6~5-9)', '负序电流', '零序电流'])
         writer.writerow([fault_type_cn, fault_bus, _c(If_pos), _c(If_neg), _c(If_zero)])
-        writer.writerow([])
+        writer.writerow([])  # 空行分隔
 
         # ---- 第二部分: 故障点电压 ----
+        # 故障点的三序电压和a相合成电压
+        # 旋转算子 a = 1∠120° = exp(j·2π/3)
+        a = np.exp(1j * 2 * np.pi / 3)
+
+        # 故障点三相电压（对称分量变换）
+        Uf_b = a**2 * U_pos[f] + a * U_neg[f] + U_zero[f]  # b相 = a²·U(1) + a·U(2) + U(0)
+        Uf_c = a * U_pos[f] + a**2 * U_neg[f] + U_zero[f]  # c相 = a·U(1) + a²·U(2) + U(0)
+
         writer.writerow(['故障点电压'])
-        writer.writerow(['故障类型', '故障节点', '正序电压', '负序电压', '零序电压', 'a相电压'])
-        writer.writerow([fault_type_cn, fault_bus, _c(U_pos[f]), _c(U_neg[f]), _c(U_zero[f]), _c(Uf_a)])
+        writer.writerow(['故障类型', '故障节点', '正序电压', '负序电压', '零序电压', 'a相电压', 'b相电压', 'c相电压'])
+        writer.writerow([fault_type_cn, fault_bus, _c(U_pos[f]), _c(U_neg[f]), _c(U_zero[f]), _c(Uf_a), _c(Uf_b), _c(Uf_c)])
         writer.writerow([])
 
-        # ---- 第三部分: 各节点三序电压 (式5-11) ----
-        writer.writerow(['各节点三序电压 (式5-11)'])
-        writer.writerow(['节点', '正序电压', '负序电压', '零序电压', 'a相电压'])
+        # ---- 第三部分: 各节点三序电压和三相电压 (式5-11) ----
+        # 按式(5-11): U_i(k) = U0 - Z_if(k) * I_f(k) 计算三序电压
+        # 再通过对称分量变换计算三相电压:
+        #   U_a = U(1) + U(2) + U(0)
+        #   U_b = a²·U(1) + a·U(2) + U(0)
+        #   U_c = a·U(1) + a²·U(2) + U(0)
+        writer.writerow(['各节点三序电压和三相电压 (式5-11)'])
+        writer.writerow(['节点', '正序电压', '负序电压', '零序电压', 'a相电压', 'b相电压', 'c相电压'])
         for i in range(N_BUS):
-            U_a = U_pos[i] + U_neg[i] + U_zero[i]
-            writer.writerow([i+1, _c(U_pos[i]), _c(U_neg[i]), _c(U_zero[i]), _c(U_a)])
+            # 三序电压
+            U1, U2, U0 = U_pos[i], U_neg[i], U_zero[i]
+            # 三相电压（对称分量变换）
+            Ua = U1 + U2 + U0                    # a相
+            Ub = a**2 * U1 + a * U2 + U0         # b相
+            Uc = a * U1 + a**2 * U2 + U0         # c相
+            writer.writerow([i+1, _c(U1), _c(U2), _c(U0), _c(Ua), _c(Ub), _c(Uc)])
         writer.writerow([])
 
         # ---- 第四部分: 各支路三序电流和三相电流 ----
+        # 支路电流 = (节点i电压 - 节点j电压) / 支路阻抗
+        # 三相电流通过对称分量变换获得
         writer.writerow(['各支路三序电流和三相电流'])
         writer.writerow(['支路号', '支路类型', '起始节点', '终止节点',
                          '正序电流', '负序电流', '零序电流',
                          'a相电流', 'b相电流', 'c相电流'])
         for bc in branch_currents:
+            # 将支路类型编号转换为中文名称
             type_name = BRANCH_TYPE_NAMES.get(bc['type'], f"未知({bc['type']})")
             writer.writerow([
                 bc['branch'], type_name, bc['from'], bc['to'],
@@ -810,62 +917,112 @@ def save_results(output_dir, experiment_name, fault_bus, fault_type_cn,
 
 
 # ============================================================
+# ============================================================
 # 可视化图表
 # ============================================================
+# 自动生成5种图表，保存为PNG格式:
+#   图1: 各节点三序电压柱状图 — 对比正序、负序、零序电压
+#   图2: a相电压分布折线图 — 展示39个节点的电压变化趋势
+#   图3: 故障电流对比图 — 不同故障类型下故障点电流对比
+#   图4: 支路电流排名图 — 按a相电流幅值排序的Top 20支路
+#   图5: 电压跌落图 — 各节点电压相对于额定电压的下降百分比
+#
+# 图1/2/4/5 按故障类型分文件夹保存，图3保存在根目录
 
 def plot_voltage_bars(fault_bus, fault_type_cn, node_voltages, output_dir):
     """
-    图1: 各节点三序电压柱状图
-    展示故障时所有节点的正序、负序、零序电压对比。
+    图1: 各节点三序电压柱状图。
+
+    用分组柱状图展示39个节点的正序、负序、零序电压，
+    便于直观比较各序电压在不同节点的分布差异。
+
+    参数:
+        fault_bus — 故障节点编号
+        fault_type_cn — 故障类型中文名称
+        node_voltages — 节点电压元组 (U_pos, U_neg, U_zero)
+        output_dir — 输出目录路径
+    返回:
+        保存的图片文件路径
     """
     U_pos, U_neg, U_zero = node_voltages
-    buses = list(range(1, N_BUS + 1))
-    x = np.arange(len(buses))
-    width = 0.25
+    buses = list(range(1, N_BUS + 1))  # 节点编号列表 [1, 2, ..., 39]
+    x = np.arange(len(buses))          # 柱状图的x坐标位置 [0, 1, ..., 38]
+    width = 0.25                       # 每根柱子的宽度
 
+    # 创建画布，尺寸16×6英寸
     fig, ax = plt.subplots(figsize=(16, 6))
+
+    # 画三组柱状图，每组偏移一个width位置，避免重叠
+    # .real取实部（电压值主要是实数）
     ax.bar(x - width, [U_pos[i].real for i in range(N_BUS)], width, label='正序电压', color='#2196F3')
     ax.bar(x,         [U_neg[i].real for i in range(N_BUS)], width, label='负序电压', color='#FF9800')
     ax.bar(x + width, [U_zero[i].real for i in range(N_BUS)], width, label='零序电压', color='#4CAF50')
 
-    ax.set_xlabel('节点编号')
-    ax.set_ylabel('电压 (p.u.)')
-    ax.set_title(f'节点{fault_bus} {fault_type_cn} — 各节点三序电压')
-    ax.set_xticks(x)
-    ax.set_xticklabels(buses, fontsize=7)
-    ax.legend()
-    ax.grid(axis='y', alpha=0.3)
-    fig.tight_layout()
+    # 设置坐标轴标签和标题
+    ax.set_xlabel('节点编号')                              # x轴标签
+    ax.set_ylabel('电压 (p.u.)')                           # y轴标签（标幺值）
+    ax.set_title(f'节点{fault_bus} {fault_type_cn} — 各节点三序电压')  # 图表标题
 
-    save_dir = Path(output_dir) / fault_type_cn
-    save_dir.mkdir(parents=True, exist_ok=True)
-    path = save_dir / f"plot_{fault_bus}_voltage_bars.png"
-    fig.savefig(path, dpi=150)
-    plt.close(fig)
-    return path
+    # 设置x轴刻度
+    ax.set_xticks(x)                    # 刻度位置
+    ax.set_xticklabels(buses, fontsize=7)  # 刻度标签显示节点编号，字号7
+
+    ax.legend()                      # 显示图例
+    ax.grid(axis='y', alpha=0.3)    # 显示y轴网格线，透明度0.3
+    fig.tight_layout()               # 自动调整布局，避免标签被裁剪
+
+    # 保存图片到故障类型子目录
+    save_dir = Path(output_dir) / fault_type_cn  # 如 run/exp1/单相接地短路/
+    save_dir.mkdir(parents=True, exist_ok=True)   # 创建目录（如果不存在）
+    path = save_dir / f"plot_{fault_bus}_voltage_bars.png"  # 图片文件名
+    fig.savefig(path, dpi=150)     # 保存图片，分辨率150dpi
+    plt.close(fig)                 # 关闭画布，释放内存
+    return path                    # 返回保存路径
 
 
 def plot_voltage_profile(fault_bus, fault_type_cn, node_voltages, output_dir):
     """
-    图2: 各节点a相电压分布折线图
-    展示故障时39个节点的a相电压变化趋势。
+    图2: 各节点a相电压分布折线图。
+
+    展示故障时39个节点的a相电压幅值变化趋势，
+    并标注额定电压(1.0 p.u.)和故障节点位置。
+    可以直观看出哪些节点受故障影响最大。
+
+    参数:
+        fault_bus — 故障节点编号
+        fault_type_cn — 故障类型中文名称
+        node_voltages — 节点电压元组 (U_pos, U_neg, U_zero)
+        output_dir — 输出目录路径
+    返回:
+        保存的图片文件路径
     """
     U_pos, U_neg, U_zero = node_voltages
-    buses = list(range(1, N_BUS + 1))
+    buses = list(range(1, N_BUS + 1))  # 节点编号列表
+
+    # 计算各节点a相电压幅值: U_a = |U(1) + U(2) + U(0)|
     U_a = [abs(U_pos[i] + U_neg[i] + U_zero[i]) for i in range(N_BUS)]
 
+    # 创建画布，尺寸14×5英寸
     fig, ax = plt.subplots(figsize=(14, 5))
-    ax.plot(buses, U_a, 'o-', color='#E91E63', linewidth=2, markersize=4, label='a相电压幅值')
-    ax.axhline(y=1.0, color='gray', linestyle='--', alpha=0.5, label='额定电压')
-    ax.axvline(x=fault_bus, color='red', linestyle='--', alpha=0.5, label=f'故障节点({fault_bus})')
 
-    ax.set_xlabel('节点编号')
-    ax.set_ylabel('电压幅值 (p.u.)')
-    ax.set_title(f'节点{fault_bus} {fault_type_cn} — 各节点a相电压分布')
-    ax.set_xticks(buses)
-    ax.set_xticklabels(buses, fontsize=7)
-    ax.legend()
-    ax.grid(alpha=0.3)
+    # 画折线图: 'o-'表示带圆点的折线，线宽2，点大小4
+    ax.plot(buses, U_a, 'o-', color='#E91E63', linewidth=2, markersize=4, label='a相电压幅值')
+
+    # 画两条参考线
+    ax.axhline(y=1.0, color='gray', linestyle='--', alpha=0.5, label='额定电压')  # 水平参考线: 额定电压1.0
+    ax.axvline(x=fault_bus, color='red', linestyle='--', alpha=0.5, label=f'故障节点({fault_bus})')  # 垂直线: 故障节点位置
+
+    # 设置坐标轴和标题
+    ax.set_xlabel('节点编号')                              # x轴标签
+    ax.set_ylabel('电压幅值 (p.u.)')                       # y轴标签
+    ax.set_title(f'节点{fault_bus} {fault_type_cn} — 各节点a相电压分布')  # 图表标题
+
+    # 设置x轴刻度
+    ax.set_xticks(buses)                  # 刻度位置
+    ax.set_xticklabels(buses, fontsize=7) # 刻度标签，字号7
+
+    ax.legend()           # 显示图例
+    ax.grid(alpha=0.3)   # 显示网格线
     fig.tight_layout()
 
     save_dir = Path(output_dir) / fault_type_cn
@@ -878,38 +1035,54 @@ def plot_voltage_profile(fault_bus, fault_type_cn, node_voltages, output_dir):
 
 def plot_fault_currents(fault_bus, summary_data, output_dir):
     """
-    图3: 不同故障类型下故障点电流对比柱状图
+    图3: 不同故障类型下故障点电流对比柱状图。
+
+    对比同一故障节点在不同故障类型下的正序、负序、零序电流幅值，
+    便于分析各故障类型的严重程度和电流特征差异。
+
+    参数:
+        fault_bus — 故障节点编号
+        summary_data — 汇总数据字典 {故障类型: (I1, I2, I0, V1, V2, V0)}
+        output_dir — 输出目录路径
+    返回:
+        保存的图片文件路径
     """
-    labels = []
-    I1_vals, I2_vals, I0_vals = [], [], []
+    # 从汇总数据中提取各故障类型的电流幅值
+    labels = []                    # 故障类型标签
+    I1_vals, I2_vals, I0_vals = [], [], []  # 正序、负序、零序电流幅值
     for ft_cn, (I1, I2, I0, V1, V2, V0) in summary_data.items():
-        labels.append(ft_cn)
-        I1_vals.append(abs(I1))
-        I2_vals.append(abs(I2))
-        I0_vals.append(abs(I0))
+        labels.append(ft_cn)       # 故障类型名称
+        I1_vals.append(abs(I1))    # 正序电流幅值
+        I2_vals.append(abs(I2))    # 负序电流幅值
+        I0_vals.append(abs(I0))    # 零序电流幅值
 
-    x = np.arange(len(labels))
-    width = 0.25
+    x = np.arange(len(labels))  # 柱状图x坐标位置
+    width = 0.25                 # 每根柱子的宽度
 
+    # 创建画布，尺寸10×6英寸
     fig, ax = plt.subplots(figsize=(10, 6))
+
+    # 画三组柱状图，分别对应正序、负序、零序电流
     ax.bar(x - width, I1_vals, width, label='正序电流 |I1|', color='#2196F3')
     ax.bar(x,         I2_vals, width, label='负序电流 |I2|', color='#FF9800')
     ax.bar(x + width, I0_vals, width, label='零序电流 |I0|', color='#4CAF50')
 
-    # 在柱上标注数值
+    # 在每根柱子顶部标注数值（大于0.01的才标注，避免标注0值）
     for i in range(len(labels)):
         for j, vals in enumerate([I1_vals, I2_vals, I0_vals]):
             if vals[i] > 0.01:
+                # ax.text(x坐标, y坐标, 文字, 水平对齐, 字号)
                 ax.text(x[i] + (j - 1) * width, vals[i] + 0.1,
                         f'{vals[i]:.2f}', ha='center', fontsize=8)
 
+    # 设置坐标轴和标题
     ax.set_xlabel('故障类型')
     ax.set_ylabel('电流幅值 (p.u.)')
     ax.set_title(f'节点{fault_bus} — 各故障类型故障点电流对比')
     ax.set_xticks(x)
     ax.set_xticklabels(labels)
-    ax.legend()
-    ax.grid(axis='y', alpha=0.3)
+    ax.legend()                      # 显示图例
+    ax.grid(axis='y', alpha=0.3)    # 显示y轴网格线
     fig.tight_layout()
 
     path = Path(output_dir) / f"plot_{fault_bus}_fault_currents.png"
@@ -920,32 +1093,48 @@ def plot_fault_currents(fault_bus, summary_data, output_dir):
 
 def plot_branch_current_ranking(fault_bus, fault_type_cn, branch_currents, output_dir):
     """
-    图4: 支路电流大小排名图 (按a相电流幅值排序)
+    图4: 支路电流大小排名图。
+
+    按a相电流幅值从大到小排序，展示Top 20支路的三相电流，
+    帮助识别故障时电流最大的支路（通常是最靠近故障点的路径）。
+
+    参数:
+        fault_bus — 故障节点编号
+        fault_type_cn — 故障类型中文名称
+        branch_currents — 支路电流结果列表
+        output_dir — 输出目录路径
+    返回:
+        保存的图片文件路径
     """
+    # 按a相电流幅值从大到小排序，取前20条支路
     sorted_bc = sorted(branch_currents, key=lambda bc: abs(bc['I_a']), reverse=True)
-    top_n = min(20, len(sorted_bc))
-    top = sorted_bc[:top_n]
+    top_n = min(20, len(sorted_bc))  # 最多显示20条
+    top = sorted_bc[:top_n]          # 取前N条
 
-    labels = [f"{bc['from']}-{bc['to']}" for bc in top]
-    Ia_vals = [abs(bc['I_a']) for bc in top]
-    Ib_vals = [abs(bc['I_b']) for bc in top]
-    Ic_vals = [abs(bc['I_c']) for bc in top]
+    # 提取标签和三相电流幅值
+    labels = [f"{bc['from']}-{bc['to']}" for bc in top]  # 标签格式: "起始-终止"
+    Ia_vals = [abs(bc['I_a']) for bc in top]  # a相电流幅值
+    Ib_vals = [abs(bc['I_b']) for bc in top]  # b相电流幅值
+    Ic_vals = [abs(bc['I_c']) for bc in top]  # c相电流幅值
 
+    # 创建画布，尺寸12×6英寸
     fig, ax = plt.subplots(figsize=(12, 6))
-    x = np.arange(len(labels))
-    width = 0.25
+    x = np.arange(len(labels))  # y轴坐标位置
+    width = 0.25                 # 每根柱子的宽度
 
+    # 画水平柱状图（barh），三相电流分别用不同颜色
     ax.barh(x + width, Ia_vals, width, label='|Ia|', color='#E91E63')
     ax.barh(x,         Ib_vals, width, label='|Ib|', color='#2196F3')
     ax.barh(x - width, Ic_vals, width, label='|Ic|', color='#4CAF50')
 
+    # 设置y轴刻度（显示"起始-终止"标签）
     ax.set_yticks(x)
     ax.set_yticklabels(labels, fontsize=8)
     ax.set_xlabel('电流幅值 (p.u.)')
     ax.set_title(f'节点{fault_bus} {fault_type_cn} — 支路三相电流排名 (Top {top_n})')
-    ax.legend(loc='lower right')
-    ax.grid(axis='x', alpha=0.3)
-    ax.invert_yaxis()
+    ax.legend(loc='lower right')   # 图例放在右下角
+    ax.grid(axis='x', alpha=0.3)  # 显示x轴网格线
+    ax.invert_yaxis()              # y轴反转，使电流最大的在最上面
     fig.tight_layout()
 
     save_dir = Path(output_dir) / fault_type_cn
@@ -958,32 +1147,55 @@ def plot_branch_current_ranking(fault_bus, fault_type_cn, branch_currents, outpu
 
 def plot_voltage_drop(fault_bus, fault_type_cn, node_voltages, output_dir):
     """
-    图5: a相电压跌落程度图
-    显示各节点电压相对于额定电压(1.0)的下降百分比。
+    图5: a相电压跌落程度图。
+
+    显示各节点电压相对于额定电压(1.0 p.u.)的下降百分比，
+    用颜色编码区分跌落程度:
+    - 红色: 跌落 > 80%（严重）
+    - 橙色: 跌落 50%~80%（较严重）
+    - 黄色: 跌落 20%~50%（一般）
+    - 绿色: 跌落 < 20%（轻微）
+
+    参数:
+        fault_bus — 故障节点编号
+        fault_type_cn — 故障类型中文名称
+        node_voltages — 节点电压元组 (U_pos, U_neg, U_zero)
+        output_dir — 输出目录路径
+    返回:
+        保存的图片文件路径
     """
     U_pos, U_neg, U_zero = node_voltages
-    buses = list(range(1, N_BUS + 1))
+    buses = list(range(1, N_BUS + 1))  # 节点编号列表
+
+    # 计算各节点a相电压幅值
     U_a = [abs(U_pos[i] + U_neg[i] + U_zero[i]) for i in range(N_BUS)]
+    # 计算电压下降百分比: (1.0 - 实际电压) * 100%
     drop_pct = [(1.0 - u) * 100 for u in U_a]
 
+    # 创建画布，尺寸14×5英寸
     fig, ax = plt.subplots(figsize=(14, 5))
 
+    # 根据跌落程度设置颜色: 红(>80%) > 橙(>50%) > 黄(>20%) > 绿(<20%)
     colors = ['#f44336' if d > 80 else '#FF9800' if d > 50 else '#FFC107' if d > 20 else '#4CAF50'
               for d in drop_pct]
+    # 画柱状图，白色边框使柱子之间有间隔
     bars = ax.bar(buses, drop_pct, color=colors, edgecolor='white', linewidth=0.5)
 
+    # 画垂直虚线标注故障节点位置
     ax.axvline(x=fault_bus, color='red', linestyle='--', alpha=0.7, label=f'故障节点({fault_bus})')
 
-    # 标注故障节点
+    # 用箭头标注故障节点的跌落百分比
+    # xy: 箭头指向的坐标, xytext: 文字所在的坐标
     ax.annotate(f'故障点\n{drop_pct[fault_bus-1]:.1f}%', xy=(fault_bus, drop_pct[fault_bus-1]),
                 xytext=(fault_bus + 2, drop_pct[fault_bus-1] + 5),
                 arrowprops=dict(arrowstyle='->', color='red'), fontsize=9, color='red')
 
+    # 设置坐标轴和标题
     ax.set_xlabel('节点编号')
     ax.set_ylabel('电压下降百分比 (%)')
     ax.set_title(f'节点{fault_bus} {fault_type_cn} — a相电压跌落程度')
-    ax.set_xticks(buses)
-    ax.set_xticklabels(buses, fontsize=7)
+    ax.set_xticks(buses)                  # 刻度位置
+    ax.set_xticklabels(buses, fontsize=7) # 刻度标签，字号7
     ax.legend()
     ax.grid(axis='y', alpha=0.3)
     ax.set_ylim(0, 110)
@@ -998,7 +1210,20 @@ def plot_voltage_drop(fault_bus, fault_type_cn, node_voltages, output_dir):
 
 
 def save_params_record(param_file, config, exp_name, fault_buses, fault_type_list):
-    """保存参数记录文件（带中文注释），用于记录本次运行使用的参数"""
+    """
+    保存参数记录文件（带中文注释）。
+
+    生成 params.yaml 文件，记录本次运行使用的全部参数，
+    包括实验名称、运行时间、系统参数、故障设置、计算方法和输出控制。
+    便于后续复现实验结果或对比不同实验。
+
+    参数:
+        param_file — 参数文件保存路径
+        config — 配置字典
+        exp_name — 实验名称
+        fault_buses — 故障节点列表
+        fault_type_list — 故障类型列表
+    """
     with open(param_file, 'w', encoding='utf-8') as fp:
         fp.write("# ============================================================\n")
         fp.write("# 运行参数记录文件\n")
@@ -1064,14 +1289,32 @@ def save_params_record(param_file, config, exp_name, fault_buses, fault_type_lis
 
 def main():
     """
-    主函数: 支持YAML配置文件和命令行参数。
+    主函数: 执行完整的短路计算流程。
 
-    用法:
-      python short_circuit.py                              # 默认运行(节点11, 全部故障类型)
-      python short_circuit.py --config config/config.yaml  # 使用配置文件
-      python short_circuit.py --bus 11 22 --types all     # 命令行指定
+    支持两种运行方式:
+    1. 使用YAML配置文件: python short_circuit.py --config config/config.yaml
+    2. 命令行直接指定: python short_circuit.py --bus 11 --types all
+
+    执行流程:
+      1. 解析命令行参数和配置文件
+      2. 设置日志系统和输出目录
+      3. 形成三个序网的节点导纳矩阵
+      4. 对每个故障节点和故障类型进行计算
+      5. 保存结果CSV、可视化图表、汇总表
+      6. 输出参考结果对比
+
+    输出文件:
+      - result_{bus}_{type}.csv — 完整计算结果
+      - summary.txt — 汇总表
+      - params.yaml — 参数记录
+      - *.log — 运行日志
+      - *.png — 可视化图表
     """
     # ---- 解析命令行参数 ----
+    # argparse模块用于解析命令行参数
+    # --config: YAML配置文件路径
+    # --bus: 故障节点编号列表（如 --bus 11 22）
+    # --types: 故障类型列表（如 --types single_phase three_phase）
     parser = argparse.ArgumentParser(description='IEEE 10机39节点系统短路计算')
     parser.add_argument('--config', type=str, default=None,
                         help='YAML配置文件路径')
@@ -1199,7 +1442,8 @@ def main():
                              f"{format_complex(I0):>10s}  {format_complex(V1):>10s}  "
                              f"{format_complex(V2):>10s}  {format_complex(V0):>10s}")
 
-    # 保存汇总表到文件
+    # ---- 保存汇总表到文件 ----
+    # 将所有故障类型的计算结果汇总到一个文件中，便于对比
     summary_file = Path(output_dir) / "summary.txt"
     with open(summary_file, 'w', encoding='utf-8') as sf:
         for bus in fault_buses:
@@ -1219,13 +1463,16 @@ def main():
             sf.write("\n")
     logger.info(f"\n  汇总表已保存: {summary_file}")
 
-    # ---- 步骤3.5: 故障电流对比图 ----
+    # ---- 步骤3.5: 生成故障电流对比图 ----
+    # 对比同一节点在不同故障类型下的三序电流幅值
     for bus in fault_buses:
         if bus in summary_results:
             p = plot_fault_currents(bus, summary_results[bus], output_dir)
             logger.info(f"  故障电流对比图已保存: {p}")
 
-    # ---- 步骤4: 文档参考结果 ----
+    # ---- 步骤4: 输出文档参考结果 ----
+    # 输出课程设计文档中节点11的参考计算结果，用于验证程序正确性
+    # 参考值来自《电力系统程序设计指导书》（韦化等编写）
     if show_reference:
         logger.info(f"\n{'='*70}")
         logger.info("  文档参考结果 (节点11)")

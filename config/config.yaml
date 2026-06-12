@@ -13,7 +13,7 @@ system:
 # ---- 故障设置 ----
 fault:
   # 故障节点编号 (1-based)，支持列表指定多个节点
-  bus: [11]
+  bus: [1]
   # 故障类型列表，可选:
   #   single_phase      — 单相接地短路
   #   two_phase         — 两相短路
